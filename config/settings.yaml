@@ -1,0 +1,94 @@
+# =============================================================================
+# Nigeria Macro Forecast Model — configuration
+# =============================================================================
+# Everything that drives the engine lives here so the code stays generic and
+# your assumptions stay visible and auditable. Edit values here, not the code.
+# -----------------------------------------------------------------------------
+
+paths:
+  raw_data: data/raw
+  processed_data: data/processed
+  pending: forecasts/pending
+  approved: forecasts/approved
+
+# How far ahead to project.
+horizon:
+  months: 18      # monthly indicators: inflation, MPR path, yields
+  quarters: 6     # GDP
+
+# -----------------------------------------------------------------------------
+# Inflation — SARIMA on headline CPI (% YoY), monthly, seasonal
+# -----------------------------------------------------------------------------
+inflation:
+  target_series: headline_yoy
+  sarima:
+    order: [1, 1, 1]            # (p, d, q)
+    seasonal_order: [1, 0, 1, 12]  # (P, D, Q, s)
+  # CBN's medium-term inflation objective (used by the Taylor rule below).
+  cbn_target: 9.0
+
+# -----------------------------------------------------------------------------
+# GDP — ARIMA on real GDP growth (% YoY), quarterly
+# -----------------------------------------------------------------------------
+gdp:
+  target_series: gdp_growth_yoy
+  arima:
+    order: [1, 0, 1]
+  # Estimate of trend/potential growth, for the output-gap term in Taylor rule.
+  potential_growth: 3.3
+
+# -----------------------------------------------------------------------------
+# MPR — Taylor rule:  MPR* = r_star + infl + a*(infl - target) + b*(gap)
+# This produces a *model-implied* policy rate. The MPC moves discretely and
+# judgementally, so the analyst is expected to override the path during review.
+# -----------------------------------------------------------------------------
+mpr:
+  taylor:
+    r_star: 2.0          # neutral real rate (%)
+    inflation_weight: 0.5   # 'a'
+    output_gap_weight: 0.5  # 'b'
+  # MPC realistically moves in steps; round the implied rate to this grid (bps).
+  step_bps: 25
+  # Guardrails on how far the implied rate can move per meeting (bps).
+  max_move_per_meeting_bps: 150
+
+# -----------------------------------------------------------------------------
+# Fixed income — yields modelled off MPR + inflation + a tenor term premium.
+#   yield_tenor = OLS( MPR, headline_yoy )  fitted per tenor on history
+# Term premia below are used when there is too little history to fit a tenor.
+# -----------------------------------------------------------------------------
+yields:
+  instruments:
+    tbills:   [t91, t182, t364]
+    omo:      [omo_rate]
+    bonds:    [y2, y3, y5, y7, y10]
+  regression:
+    drivers: [mpr, headline_yoy]
+  # Fallback term premium over the 364-day bill (bps) if a tenor can't be fitted.
+  fallback_term_premium_bps:
+    t91: -150
+    t182: -75
+    t364: 0
+    omo_rate: 25
+    y2: 75
+    y3: 125
+    y5: 200
+    y7: 250
+    y10: 300
+
+# -----------------------------------------------------------------------------
+# VAR cross-check — joint monthly dynamics of inflation, policy and the 1Y bill.
+# Used as an independent second opinion, not as the headline number.
+# -----------------------------------------------------------------------------
+var:
+  variables: [headline_yoy, mpr, t364]
+  max_lags: 6
+
+# -----------------------------------------------------------------------------
+# Human-in-the-loop gate. A pending run can NEVER be promoted to 'approved'
+# unless these conditions are met during review (enforced by approve.py).
+# -----------------------------------------------------------------------------
+review:
+  require_analyst_assessment: true   # the free-text opinion must be non-empty
+  require_explicit_approval: true    # 'approved: true' must be set by hand
+  min_assessment_chars: 40           # force a real opinion, not 'ok'
