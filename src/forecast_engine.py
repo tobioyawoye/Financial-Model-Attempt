@@ -37,6 +37,19 @@ class ForecastBundle:
         return flat
 
 
+def _yoy_from_mom(hist_level: pd.Series, mom_forecast: pd.Series) -> pd.Series:
+    """Compound a MoM-% forecast onto the last level, then return YoY % so the
+    yield regression (fitted on historical YoY) gets a consistent driver path."""
+    cur = float(hist_level.iloc[-1])
+    fc_levels = {}
+    for dt, m in mom_forecast.items():
+        cur *= (1 + float(m) / 100.0)
+        fc_levels[dt] = cur
+    full = pd.concat([hist_level, pd.Series(fc_levels)])
+    yoy = full.pct_change(12) * 100
+    return yoy.reindex(mom_forecast.index)
+
+
 def run_forecast(cfg: Config | None = None) -> ForecastBundle:
     cfg = cfg or load_config()
     data = load_macro_data(cfg)
@@ -49,8 +62,21 @@ def run_forecast(cfg: Config | None = None) -> ForecastBundle:
     current_mpr = float(data.mpr_events["mpr"].iloc[-1])
     mpr = MprTaylorModel(cfg).fit_forecast(current_mpr, infl.frame, gdp.frame, h)
 
-    yields = YieldCurveModel(cfg).fit_forecast(data.monthly, mpr.frame, infl.frame, h)
+    # VAR runs before yields: besides being a cross-check, it supplies the
+    # forecast external-driver paths (naira/oil YoY) the yield model needs.
     var = VarCrossCheck(cfg).fit_forecast(data.monthly, h)
+
+    future_drivers = pd.DataFrame(index=infl.frame.index)
+    future_drivers["mpr"] = mpr.frame["mean"].reindex(future_drivers.index).ffill()
+    future_drivers["headline_yoy"] = infl.frame["mean"]
+    # Reconstruct YoY external-driver paths from the VAR's MoM forecasts.
+    for mom_name, level_name, yoy_name in cfg["var"].get("reconstruct_yoy", []):
+        if mom_name in var and not var[mom_name].frame.empty:
+            yoy = _yoy_from_mom(data.monthly[level_name].dropna(),
+                                var[mom_name].frame["mean"])
+            future_drivers[yoy_name] = yoy.reindex(future_drivers.index)
+
+    yields = YieldCurveModel(cfg).fit_forecast(data.monthly, future_drivers, h)
 
     meta = {
         "horizon_months": h,

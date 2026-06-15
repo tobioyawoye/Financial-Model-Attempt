@@ -15,6 +15,21 @@ in its existing schema (don't rename columns) and keep dates ascending.
 | `tbills.csv` | Monthly | `t91, t182, t364` (stop/secondary %) | **CBN** NTB auction results |
 | `omo.csv` | Monthly | `omo_rate` | **CBN** OMO auction results |
 | `bonds.csv` | Monthly | `y2, y3, y5, y7, y10` (%) | **DMO** / FMDQ |
+| `fx.csv` | Monthly | `ngn_usd` (NGN/USD) | **auto-fetched** (Yahoo) — see below |
+| `oil.csv` | Monthly | `brent_usd` (USD/bbl) | **auto-fetched** (FRED/Yahoo) — see below |
+
+`fx.csv` and `oil.csv` are the external drivers wired into the VAR and the yield
+model. They can be refreshed automatically:
+
+```
+python scripts/update_data.py
+```
+
+This pulls the latest FX and Brent (monthly averages) and merges them in. It
+needs network access to the data hosts — open on GitHub Actions runners, but in
+Claude Code on the web you must add them to your environment's egress allowlist
+(`fred.stlouisfed.org`, `query1.finance.yahoo.com`). The NBS/CBN/DMO series above
+have no clean public API and stay manual.
 
 ## How to update when a report drops
 

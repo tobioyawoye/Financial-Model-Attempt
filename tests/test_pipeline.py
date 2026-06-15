@@ -7,8 +7,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import numpy as np
+
 from src.config import load_config
-from src.forecast_engine import run_forecast
+from src.forecast_engine import run_forecast, _yoy_from_mom
+from src.data_loader import load_macro_data
 from src import overrides as ov
 
 
@@ -66,3 +69,30 @@ def test_gate_passes_when_complete():
     cfg = load_config()["review"]
     ov.validate_gate({"approved": True, "analyst_assessment": "y" * 60,
                       "analyst_name": "A"}, cfg)  # should not raise
+
+
+def test_external_drivers_loaded():
+    data = load_macro_data(load_config())
+    for col in ("ngn_usd", "brent_usd", "fx_mom", "brent_mom", "fx_yoy", "brent_yoy"):
+        assert col in data.monthly.columns
+
+
+def test_var_driver_forecasts_are_sane(bundle):
+    # MoM FX/oil moves must be plausible (the bug we fixed produced >100% swings).
+    for key in ("fx_mom", "brent_mom"):
+        assert key in bundle.var
+        assert bundle.var[key].frame["mean"].abs().max() < 40
+
+
+def test_yields_use_external_drivers(bundle):
+    # The fitted yield regression should expose FX/oil betas as drivers.
+    drv = bundle.yields["t364"].drivers
+    assert "beta_fx_yoy" in drv and "beta_brent_yoy" in drv
+
+
+def test_yoy_from_mom_reconstruction():
+    idx = pd.date_range("2020-01-01", periods=24, freq="MS")
+    hist = pd.Series(np.linspace(100, 100, 24), index=idx)  # flat level
+    fc = pd.Series([0.0] * 6, index=pd.date_range("2022-01-01", periods=6, freq="MS"))
+    yoy = _yoy_from_mom(hist, fc)
+    assert (yoy.abs() < 1e-6).all()  # flat history + 0% MoM => ~0% YoY

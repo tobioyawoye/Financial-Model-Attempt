@@ -10,6 +10,10 @@ It is an **Excel + Python hybrid**: Python ingests the data and runs the
 statistical engine; the deliverable is a formatted Excel workbook (dashboard +
 per-indicator tabs) plus tidy CSVs.
 
+It can also **fetch live market data** (FX, Brent crude) and **draft itself on a
+schedule** via GitHub Actions — opening a Pull Request for you to review — while
+the human-approval gate still has the final say.
+
 ---
 
 ## The workflow (this is the core idea)
@@ -80,6 +84,41 @@ python scripts/approve.py <run_id>
 
 ---
 
+## Live data fetching & the scheduled trigger
+
+**Auto-fetch the market drivers** (FX, Brent — no API key needed):
+
+```bash
+python scripts/update_data.py     # merges latest NGN/USD + Brent into data/raw/
+```
+
+> ⚠️ This needs network access to the data hosts. **GitHub Actions runners have
+> open internet**, so it works there. **Inside Claude Code on the web the egress
+> is allowlisted** — add `fred.stlouisfed.org` and `query1.finance.yahoo.com` to
+> your environment's network settings, or just rely on the scheduled Action.
+> NBS/CBN/DMO series (CPI, GDP, MPR, auctions) have no clean public API, so you
+> still update those by hand.
+
+**The scheduled trigger** —
+[`.github/workflows/scheduled-forecast.yml`](.github/workflows/scheduled-forecast.yml)
+runs monthly (and on demand). Each run:
+
+1. fetches the latest FX/oil,
+2. drafts a forecast (`run_update.py`), and
+3. **opens a Pull Request** whose description is the review brief.
+
+A **Pull Request (PR)** is GitHub's "please review these proposed changes" page —
+it shows the draft and lets you comment. **It publishes nothing.** It's simply
+how the schedule notifies you and surfaces the draft for your assessment. To
+conclude an update you still fill in `overrides.yaml` and run `approve.py`, so
+your judgement remains the final step.
+
+> The workflow only starts running once it's on the repository's **default
+> branch** (merge this branch first), and you can always trigger it manually
+> from the repo's **Actions** tab ("Run workflow").
+
+---
+
 ## The forecasting engine (advanced statistical)
 
 | Indicator | Model | Notes |
@@ -87,11 +126,14 @@ python scripts/approve.py <run_id>
 | **Inflation** (headline % YoY) | Seasonal ARIMA (SARIMA) | monthly; handles seasonality & base effects |
 | **GDP** (real % YoY) | ARIMA | quarterly |
 | **MPR** | **Taylor rule** with partial adjustment | `r* + π + a(π−π*) + b·gap`, step-rounded, move-capped — model-*implied*, meant to be overridden |
-| **T-bills / OMO / bonds** | **OLS regression on MPR + inflation**, per tenor | yields stay consistent with the policy & inflation view; thin tenors fall back to a term-premium spread over the 1-year bill |
-| **Cross-check** | **VAR**(inflation, MPR, 364d bill) | independent second opinion; large gaps are flagged in the brief |
+| **T-bills / OMO / bonds** | **OLS regression on MPR + inflation + FX + oil**, per tenor | yields stay consistent with policy, inflation and external drivers; thin tenors fall back to a term-premium spread over the 1-year bill |
+| **Cross-check / drivers** | **VAR**(inflation, MPR, 364d bill, naira MoM, Brent MoM) | independent second opinion *and* the source of the forecast FX/oil paths the yield model uses; large gaps are flagged in the brief |
 
 The chain is coherent: inflation & GDP → MPR (Taylor) → yields (regression on
-MPR + inflation), with the VAR as a separate sanity check.
+MPR + inflation + naira/oil), with the VAR jointly forecasting the external
+drivers and acting as a separate sanity check. (Naira and oil enter the VAR as
+month-on-month % for numerical stability; the year-on-year paths the yield model
+needs are reconstructed from those forecasts.)
 
 Everything that drives the engine — model orders, the Taylor weights, the CBN
 inflation target, term premia, horizon, and the review-gate rules — lives in
@@ -125,12 +167,16 @@ effect of your judgement is transparent and auditable.
 ```
 config/settings.yaml      all assumptions & gate rules (edit here, not code)
 data/raw/*.csv            the only files you maintain as data is released
+.github/workflows/
+  scheduled-forecast.yml  the scheduled trigger (fetch → draft → open review PR)
 scripts/
   seed_data.py            one-off: illustrative history
+  update_data.py          fetch latest FX/oil into data/raw/
   run_update.py           STEP 1 — draft a pending forecast
   approve.py              STEP 2 — gated publish
 src/
-  data_loader.py          load & align the CSVs
+  data_loader.py          load & align the CSVs (+ FX/oil transforms)
+  fetchers.py             key-free FRED / Yahoo data fetchers
   forecast_engine.py      orchestrates the models
   models/                 inflation, gdp, mpr, yields, var
   overrides.py            the human-in-the-loop gate + override blending
@@ -149,12 +195,11 @@ Run the tests with `python -m pytest`.
 
 ## Roadmap / where to extend
 
-- **Automation**: today you trigger `run_update.py` manually (by design — full
-  control). It can later be wired to a scheduled Claude Code on the web trigger
-  or cron that drafts a pending run automatically and pings you to review — the
-  human gate stays exactly as is.
-- **Richer drivers**: add FX (NGN/USD), Brent crude and money-supply series to
-  the VAR / yield regression for stronger structural linkages.
+- **More auto-fetch sources**: NBS CPI/GDP and CBN auction results currently lack
+  a clean public API. If you obtain a Trading Economics / data-provider key, add
+  a provider in `src/fetchers.py` and wire it into `config/settings.yaml -> fetch`.
+- **Richer drivers**: add money supply, the parallel-market FX premium or US
+  rates to the VAR / yield regression for stronger structural linkages.
 - **Scenarios**: add explicit hawkish/dovish or oil-shock scenario columns.
 
 > ⚠️ **Disclaimer:** seeded figures are illustrative. This is a modelling

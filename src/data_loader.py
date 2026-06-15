@@ -34,6 +34,8 @@ class MacroData:
     tbills: pd.DataFrame      # monthly: t91, t182, t364
     omo: pd.DataFrame         # monthly: omo_rate
     bonds: pd.DataFrame       # monthly: y2..y10
+    fx: pd.DataFrame          # monthly: ngn_usd
+    oil: pd.DataFrame         # monthly: brent_usd
     monthly: pd.DataFrame     # everything above aligned to month-start
 
     @property
@@ -45,6 +47,8 @@ class MacroData:
             "mpr": str(self.mpr_events.index.max().date()),
             "tbills": str(self.tbills.index.max().date()),
             "bonds": str(self.bonds.index.max().date()),
+            "fx": str(self.fx.index.max().date()),
+            "oil": str(self.oil.index.max().date()),
         }
 
 
@@ -57,17 +61,29 @@ def load_macro_data(cfg: Config) -> MacroData:
     tbills = _read(raw / "tbills.csv")
     omo = _read(raw / "omo.csv")
     bonds = _read(raw / "bonds.csv")
+    fx = _read(raw / "fx.csv")
+    oil = _read(raw / "oil.csv")
 
     # Build the aligned monthly frame on the inflation calendar.
     idx = pd.date_range(inflation.index.min(), inflation.index.max(), freq="MS")
     monthly = pd.DataFrame(index=idx)
     monthly = monthly.join(inflation)
     monthly = monthly.join(tbills).join(omo).join(bonds)
+    monthly = monthly.join(fx).join(oil)
 
     # MPR is event-based -> forward-fill onto the monthly grid.
     mpr_m = mpr_events["mpr"].reindex(
         mpr_events.index.union(idx)).ffill().reindex(idx)
     monthly["mpr"] = mpr_m
 
-    monthly = monthly.ffill().dropna(how="all")
-    return MacroData(inflation, gdp, mpr_events, tbills, omo, bonds, monthly)
+    monthly = monthly.ffill()
+    # External-driver transforms:
+    #   *_mom (month-on-month %) — stationary, fed to the VAR for stability;
+    #   *_yoy (year-on-year %)   — the yield regression's driver, reconstructed
+    #                              from the VAR's MoM forecast at run time.
+    monthly["fx_mom"] = monthly["ngn_usd"].pct_change(1) * 100
+    monthly["brent_mom"] = monthly["brent_usd"].pct_change(1) * 100
+    monthly["fx_yoy"] = monthly["ngn_usd"].pct_change(12) * 100
+    monthly["brent_yoy"] = monthly["brent_usd"].pct_change(12) * 100
+    monthly = monthly.dropna(how="all")
+    return MacroData(inflation, gdp, mpr_events, tbills, omo, bonds, fx, oil, monthly)

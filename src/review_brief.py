@@ -75,7 +75,10 @@ def build_brief(bundle: ForecastBundle, run_id: str) -> str:
              "the MPC's reaction function (holds, cuts, magnitude).")
     L.append("3. **Yield curve** — are term premia and the slope sensible given "
              "liquidity, DMO supply and OMO activity?")
-    L.append("4. **VAR divergences** — any ⚠️ above is a flag, not an error; decide "
+    L.append("4. **External drivers (FX & oil)** — yields and the VAR are driven by "
+             "the naira and Brent. Sanity-check the implied depreciation and oil "
+             "path against your view; override the yield path if you disagree.")
+    L.append("5. **VAR divergences** — any ⚠️ above is a flag, not an error; decide "
              "which view you trust and document why.")
     L.append("\n## Your move")
     L.append("Edit `overrides.yaml`: write `analyst_assessment`, optionally set "

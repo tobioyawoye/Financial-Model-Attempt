@@ -167,6 +167,35 @@ def seed_gdp() -> None:
     print(f"  gdp.csv            {len(s):>4} rows  (quarterly)")
 
 
+# -----------------------------------------------------------------------------
+# FX (NGN/USD, effective market rate) and Brent crude (USD/bbl) — monthly
+# These are external drivers wired into the VAR and the yield model.
+# -----------------------------------------------------------------------------
+def seed_fx() -> None:
+    ngn = _interp_monthly({
+        "2018-01-01": 360, "2019-12-01": 364, "2020-07-01": 460,
+        "2021-06-01": 505, "2022-06-01": 610, "2023-05-01": 660,
+        # Naira float (Jun-2023) and the Jan/Feb-2024 devaluation.
+        "2023-07-01": 770, "2023-12-01": 960, "2024-02-01": 1500,
+        "2024-04-01": 1300, "2024-12-01": 1540, "2025-05-01": 1585,
+    }, "2018-01-01", "2025-05-01", noise=4.0)
+    pd.DataFrame({"date": ngn.index, "ngn_usd": ngn.round(2).values}).to_csv(
+        RAW / "fx.csv", index=False)
+    print(f"  fx.csv             {len(ngn):>4} rows  (NGN/USD)")
+
+
+def seed_oil() -> None:
+    brent = _interp_monthly({
+        "2018-01-01": 69, "2018-12-01": 57, "2019-12-01": 67,
+        "2020-04-01": 18, "2020-12-01": 50, "2021-12-01": 75,
+        "2022-03-01": 117, "2022-12-01": 81, "2023-12-01": 78,
+        "2024-06-01": 83, "2024-12-01": 74, "2025-05-01": 65,
+    }, "2018-01-01", "2025-05-01", noise=1.0)
+    pd.DataFrame({"date": brent.index, "brent_usd": brent.round(2).values}).to_csv(
+        RAW / "oil.csv", index=False)
+    print(f"  oil.csv            {len(brent):>4} rows  (Brent USD/bbl)")
+
+
 def main() -> None:
     print("Seeding ILLUSTRATIVE raw data into", RAW)
     seed_inflation()
@@ -174,7 +203,9 @@ def main() -> None:
     seed_tbills_omo()
     seed_bonds()
     seed_gdp()
-    print("Done. Replace these with official NBS / CBN / DMO figures before use.")
+    seed_fx()
+    seed_oil()
+    print("Done. Replace these with official NBS / CBN / DMO / market figures before use.")
 
 
 if __name__ == "__main__":

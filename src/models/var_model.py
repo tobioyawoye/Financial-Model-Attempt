@@ -30,6 +30,11 @@ class VarCrossCheck:
             model = VAR(data)
             lag = max(1, model.select_order(self.max_lags).aic or 1)
             res = model.fit(lag)
+            # Stability guard: an explosive VAR yields meaningless paths. Step the
+            # lag down until the companion matrix is stable (or we hit lag 1).
+            while lag > 1 and not res.is_stable(verbose=False):
+                lag -= 1
+                res = model.fit(lag)
             mid, lo, hi = res.forecast_interval(
                 data.values[-lag:], steps=horizon, alpha=0.20)
 
