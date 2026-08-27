@@ -1,0 +1,76 @@
+# Scheduled "self-updating" trigger.
+#
+# On a cadence (and on demand) this fetches the latest market drivers (FX, oil),
+# drafts a forecast update, and opens a Pull Request whose body is the review
+# brief. NOTHING is published automatically: the PR is your review gate — you
+# read it, fill in forecasts/pending/<run_id>/overrides.yaml (assessment +
+# approved: true), then run `python scripts/approve.py <run_id>` to publish.
+#
+# GitHub Actions runners have open network access, so live fetching works here
+# even though it may be blocked inside a Claude Code on the web container.
+#
+# This workflow only runs once it lives on the repository's default branch.
+
+name: Scheduled forecast draft
+
+on:
+  schedule:
+    # 07:00 UTC on the 2nd of each month (after the typical NBS CPI cadence).
+    - cron: "0 7 2 * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Fetch latest market data (FX, oil)
+        # Don't fail the run if a source is temporarily unreachable; we can still
+        # draft off the most recent committed data.
+        run: python scripts/update_data.py || echo "Fetch incomplete — drafting off existing data."
+
+      - name: Draft forecast (pending review)
+        run: python scripts/run_update.py
+
+      - name: Open review PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DATE=$(date -u +%Y-%m-%d)
+          RID=$(ls -1 forecasts/pending | grep -E '^[0-9]{4}-' | tail -1)
+          BRANCH="auto/forecast-draft-$RID"
+          BASE="${{ github.ref_name }}"
+
+          git config user.name "macro-model-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+
+          # Updated source data + the review materials (force-add past .gitignore).
+          git add data/raw/*.csv
+          git add -f \
+            "forecasts/pending/$RID/review_brief.md" \
+            "forecasts/pending/$RID/overrides.yaml" \
+            "forecasts/pending/$RID/model_forecast.csv" \
+            "forecasts/pending/$RID/var_crosscheck.csv" \
+            "forecasts/pending/$RID/meta.yaml"
+          git commit -m "Auto forecast draft $DATE (pending your review)"
+          git push -u origin "$BRANCH"
+
+          gh pr create \
+            --title "Forecast draft $DATE — needs your assessment" \
+            --body-file "forecasts/pending/$RID/review_brief.md" \
+            --base "$BASE" --head "$BRANCH" || \
+          echo "PR may already exist for $BRANCH; skipping."

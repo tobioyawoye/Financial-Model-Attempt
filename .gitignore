@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Generated forecast outputs (reproducible via the scripts; not source).
+# Your raw data in data/raw/ IS tracked.
+data/processed/*
+!data/processed/.gitkeep
+forecasts/pending/*
+!forecasts/pending/.gitkeep
+forecasts/approved/*
+!forecasts/approved/.gitkeep
+
+# Excel lock/temp files
+~$*.xlsx

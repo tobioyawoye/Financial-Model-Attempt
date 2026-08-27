@@ -1,0 +1,133 @@
+# =============================================================================
+# Nigeria Macro Forecast Model — configuration
+# =============================================================================
+# Everything that drives the engine lives here so the code stays generic and
+# your assumptions stay visible and auditable. Edit values here, not the code.
+# -----------------------------------------------------------------------------
+
+paths:
+  raw_data: data/raw
+  processed_data: data/processed
+  pending: forecasts/pending
+  approved: forecasts/approved
+
+# -----------------------------------------------------------------------------
+# Live data fetching (scripts/update_data.py).
+# Sources are key-free. Each series lists ordered providers tried in turn until
+# one succeeds, so a blocked/flaky source falls through to the next.
+# NOTE: these hosts must be reachable. In Claude Code on the web they need to be
+# on your environment's network egress allowlist; on GitHub Actions runners the
+# network is open. Only the market drivers (FX, oil) are auto-fetchable — NBS/CBN
+# series (CPI, GDP, MPR, auctions) have no clean public API and stay manual.
+# -----------------------------------------------------------------------------
+fetch:
+  start: "2018-01-01"
+  fred_base: "https://fred.stlouisfed.org/graph/fredgraph.csv"
+  yahoo_base: "https://query1.finance.yahoo.com/v8/finance/chart"
+  series:
+    brent_usd:
+      file: oil.csv
+      column: brent_usd
+      providers:
+        - {source: fred, id: DCOILBRENTEU}
+        - {source: yahoo, id: "BZ=F"}
+    ngn_usd:
+      file: fx.csv
+      column: ngn_usd
+      providers:
+        - {source: yahoo, id: "NGN=X"}
+
+# How far ahead to project.
+horizon:
+  months: 18      # monthly indicators: inflation, MPR path, yields
+  quarters: 6     # GDP
+
+# -----------------------------------------------------------------------------
+# Inflation — SARIMA on headline CPI (% YoY), monthly, seasonal
+# -----------------------------------------------------------------------------
+inflation:
+  target_series: headline_yoy
+  sarima:
+    order: [1, 1, 1]            # (p, d, q)
+    seasonal_order: [1, 0, 1, 12]  # (P, D, Q, s)
+  # CBN's medium-term inflation objective (used by the Taylor rule below).
+  cbn_target: 9.0
+
+# -----------------------------------------------------------------------------
+# GDP — ARIMA on real GDP growth (% YoY), quarterly
+# -----------------------------------------------------------------------------
+gdp:
+  target_series: gdp_growth_yoy
+  arima:
+    order: [1, 0, 1]
+  # Estimate of trend/potential growth, for the output-gap term in Taylor rule.
+  potential_growth: 3.3
+
+# -----------------------------------------------------------------------------
+# MPR — Taylor rule:  MPR* = r_star + infl + a*(infl - target) + b*(gap)
+# This produces a *model-implied* policy rate. The MPC moves discretely and
+# judgementally, so the analyst is expected to override the path during review.
+# -----------------------------------------------------------------------------
+mpr:
+  taylor:
+    r_star: 2.0          # neutral real rate (%)
+    inflation_weight: 0.5   # 'a'
+    output_gap_weight: 0.5  # 'b'
+  # MPC realistically moves in steps; round the implied rate to this grid (bps).
+  step_bps: 25
+  # Guardrails on how far the implied rate can move per meeting (bps).
+  max_move_per_meeting_bps: 150
+
+# -----------------------------------------------------------------------------
+# Fixed income — yields modelled off MPR + inflation + a tenor term premium.
+#   yield_tenor = OLS( MPR, headline_yoy )  fitted per tenor on history
+# Term premia below are used when there is too little history to fit a tenor.
+# -----------------------------------------------------------------------------
+yields:
+  instruments:
+    tbills:   [t91, t182, t364]
+    omo:      [omo_rate]
+    bonds:    [y2, y3, y5, y7, y10]
+  regression:
+    # Yields are regressed on the policy rate, inflation and the external
+    # drivers (naira depreciation & oil, both as YoY %). Drivers whose forecast
+    # path is unavailable at run time are dropped automatically.
+    drivers: [mpr, headline_yoy, fx_yoy, brent_yoy]
+  # Fallback term premium over the 364-day bill (bps) if a tenor can't be fitted.
+  fallback_term_premium_bps:
+    t91: -150
+    t182: -75
+    t364: 0
+    omo_rate: 25
+    y2: 75
+    y3: 125
+    y5: 200
+    y7: 250
+    y10: 300
+
+# -----------------------------------------------------------------------------
+# VAR — joint monthly dynamics of inflation, policy, the 1Y bill and the
+# external drivers (naira depreciation & oil). Serves two roles: an independent
+# second opinion on inflation/MPR, AND the source of the forecast fx_yoy /
+# brent_yoy paths that feed the yield model.
+# -----------------------------------------------------------------------------
+var:
+  # Naira and oil enter as month-on-month % (fx_mom, brent_mom) so the system
+  # stays stationary and the forecast doesn't explode. The engine reconstructs
+  # the YoY paths the yield model needs from these MoM forecasts.
+  variables: [headline_yoy, mpr, t364, fx_mom, brent_mom]
+  max_lags: 6
+  # (mom_series, level_series, yoy_driver_name) the engine reconstructs and
+  # hands to the yield model as exogenous drivers.
+  reconstruct_yoy:
+    - [fx_mom, ngn_usd, fx_yoy]
+    - [brent_mom, brent_usd, brent_yoy]
+
+# -----------------------------------------------------------------------------
+# Human-in-the-loop gate. A pending run can NEVER be promoted to 'approved'
+# unless these conditions are met during review (enforced by approve.py).
+# -----------------------------------------------------------------------------
+review:
+  require_analyst_assessment: true   # the free-text opinion must be non-empty
+  require_explicit_approval: true    # 'approved: true' must be set by hand
+  min_assessment_chars: 40           # force a real opinion, not 'ok'
